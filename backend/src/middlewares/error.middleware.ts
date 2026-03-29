@@ -1,4 +1,5 @@
 import type { NextFunction, Request, Response } from 'express';
+import { Prisma } from '@prisma/client';
 import { ZodError } from 'zod';
 import { ApiError } from '../utils/ApiError';
 
@@ -19,6 +20,12 @@ export function errorMiddleware(
     });
     return;
   }
-  console.error(err);
+  if (err instanceof Prisma.PrismaClientKnownRequestError) {
+    console.error('[Prisma]', err.code, err.message, err.meta);
+  } else if (err instanceof Prisma.PrismaClientInitializationError) {
+    console.error('[Prisma] initialization failed:', err.message);
+  } else {
+    console.error(err);
+  }
   res.status(500).json({ error: 'Internal server error' });
 }

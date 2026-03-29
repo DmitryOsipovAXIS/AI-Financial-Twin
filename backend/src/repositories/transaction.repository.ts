@@ -1,5 +1,6 @@
-import type { QueryResultRow } from 'pg';
-import { pool } from '../config/db';
+import { Prisma } from '@prisma/client';
+import type { Transaction as PrismaTransaction } from '@prisma/client';
+import { prisma } from '../lib/prisma';
 import type {
   Transaction,
   TransactionCreateInput,
@@ -21,153 +22,126 @@ export type MonthlySummaryRow = {
   transaction_count: number;
 };
 
-function toNumber(value: unknown): number {
+function logRepoError(operation: string, err: unknown): void {
+  console.error(`[transaction.repository] ${operation}`, err);
+}
+
+function toNumber(value: Prisma.Decimal | number | null | undefined): number {
+  if (value === null || value === undefined) return 0;
   if (typeof value === 'number') return value;
-  if (typeof value === 'string') return Number(value);
   return Number(value);
 }
 
-function mapRow(row: QueryResultRow): Transaction {
-  const dateVal = row['date'];
-  const dateStr =
-    typeof dateVal === 'string'
-      ? dateVal
-      : dateVal instanceof Date
-        ? dateVal.toISOString().slice(0, 10)
-        : String(dateVal);
+function parseDateOnly(ymd: string): Date {
+  const [y, m, d] = ymd.split('-').map(Number);
+  return new Date(Date.UTC(y, m - 1, d));
+}
 
-  const ts = row['timestamp'];
-  const timestamp =
-    ts instanceof Date ? ts : new Date(ts as string | number);
+function formatDateOnly(value: Date): string {
+  const y = value.getUTCFullYear();
+  const m = String(value.getUTCMonth() + 1).padStart(2, '0');
+  const d = String(value.getUTCDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
 
+function mapRecord(row: PrismaTransaction): Transaction {
   return {
-    transaction_id: String(row['transaction_id']),
-    timestamp,
-    date: dateStr,
-    month: String(row['month']),
-    account: String(row['account']),
-    merchant: row['merchant'] != null ? String(row['merchant']) : null,
-    counterparty: row['counterparty'] != null ? String(row['counterparty']) : null,
-    category: row['category'] != null ? String(row['category']) : null,
-    subcategory: row['subcategory'] != null ? String(row['subcategory']) : null,
-    amount_rub: toNumber(row['amount_rub']),
-    currency: String(row['currency']),
-    direction: String(row['direction']),
-    channel: row['channel'] != null ? String(row['channel']) : null,
-    city: row['city'] != null ? String(row['city']) : null,
-    is_recurring: row['is_recurring'] != null ? String(row['is_recurring']) : null,
-    is_transfer: row['is_transfer'] != null ? String(row['is_transfer']) : null,
-    notes: row['notes'] != null ? String(row['notes']) : null,
+    transaction_id: row.transaction_id,
+    timestamp: row.timestamp,
+    date: formatDateOnly(row.date),
+    month: row.month,
+    account: row.account,
+    merchant: row.merchant,
+    counterparty: row.counterparty,
+    category: row.category,
+    subcategory: row.subcategory,
+    amount_rub: toNumber(row.amount_rub),
+    currency: row.currency,
+    direction: row.direction,
+    channel: row.channel,
+    city: row.city,
+    is_recurring: row.is_recurring,
+    is_transfer: row.is_transfer,
+    notes: row.notes,
     balance_after_rub:
-      row['balance_after_rub'] != null ? toNumber(row['balance_after_rub']) : null,
+      row.balance_after_rub !== null ? toNumber(row.balance_after_rub) : null,
   };
 }
 
+function buildWhere(filters: TransactionFilters): Prisma.TransactionWhereInput {
+  const where: Prisma.TransactionWhereInput = {};
+  if (filters.month !== undefined) where.month = filters.month;
+  if (filters.category !== undefined) where.category = filters.category;
+  if (filters.account !== undefined) where.account = filters.account;
+  if (filters.direction !== undefined) where.direction = filters.direction;
+
+  if (filters.minAmount !== undefined || filters.maxAmount !== undefined) {
+    where.amount_rub = {};
+    if (filters.minAmount !== undefined) {
+      where.amount_rub.gte = filters.minAmount;
+    }
+    if (filters.maxAmount !== undefined) {
+      where.amount_rub.lte = filters.maxAmount;
+    }
+  }
+
+  return where;
+}
+
 export async function findAll(filters: TransactionFilters): Promise<Transaction[]> {
-  const conditions: string[] = [];
-  const values: unknown[] = [];
-  let i = 1;
-
-  if (filters.month !== undefined) {
-    conditions.push(`month = $${i++}`);
-    values.push(filters.month);
+  try {
+    const rows = await prisma.transaction.findMany({
+      where: buildWhere(filters),
+      orderBy: { timestamp: 'desc' },
+    });
+    return rows.map(mapRecord);
+  } catch (err) {
+    logRepoError('findAll', err);
+    throw err;
   }
-  if (filters.category !== undefined) {
-    conditions.push(`category = $${i++}`);
-    values.push(filters.category);
-  }
-  if (filters.account !== undefined) {
-    conditions.push(`account = $${i++}`);
-    values.push(filters.account);
-  }
-  if (filters.direction !== undefined) {
-    conditions.push(`direction = $${i++}`);
-    values.push(filters.direction);
-  }
-  if (filters.minAmount !== undefined) {
-    conditions.push(`amount_rub >= $${i++}`);
-    values.push(filters.minAmount);
-  }
-  if (filters.maxAmount !== undefined) {
-    conditions.push(`amount_rub <= $${i++}`);
-    values.push(filters.maxAmount);
-  }
-
-  const whereSql = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
-  const sql = `
-    SELECT *
-    FROM transactions_local
-    ${whereSql}
-    ORDER BY timestamp DESC
-  `;
-
-  const result = await pool.query<QueryResultRow>(sql, values);
-  return result.rows.map(mapRow);
 }
 
 export async function findById(transactionId: string): Promise<Transaction | null> {
-  const result = await pool.query<QueryResultRow>(
-    `SELECT * FROM transactions_local WHERE transaction_id = $1`,
-    [transactionId]
-  );
-  const row = result.rows[0];
-  return row ? mapRow(row) : null;
+  try {
+    const row = await prisma.transaction.findUnique({
+      where: { transaction_id: transactionId },
+    });
+    return row ? mapRecord(row) : null;
+  } catch (err) {
+    logRepoError('findById', err);
+    throw err;
+  }
 }
 
 export async function create(data: TransactionCreateInput): Promise<Transaction> {
-  const sql = `
-    INSERT INTO transactions_local (
-      transaction_id,
-      timestamp,
-      date,
-      month,
-      account,
-      merchant,
-      counterparty,
-      category,
-      subcategory,
-      amount_rub,
-      currency,
-      direction,
-      channel,
-      city,
-      is_recurring,
-      is_transfer,
-      notes,
-      balance_after_rub
-    ) VALUES (
-      $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18
-    )
-    RETURNING *
-  `;
-
-  const values = [
-    data.transaction_id,
-    data.timestamp,
-    data.date,
-    data.month,
-    data.account,
-    data.merchant ?? null,
-    data.counterparty ?? null,
-    data.category ?? null,
-    data.subcategory ?? null,
-    data.amount_rub,
-    data.currency,
-    data.direction,
-    data.channel ?? null,
-    data.city ?? null,
-    data.is_recurring ?? null,
-    data.is_transfer ?? null,
-    data.notes ?? null,
-    data.balance_after_rub ?? null,
-  ];
-
-  const result = await pool.query<QueryResultRow>(sql, values);
-  const row = result.rows[0];
-  if (!row) {
-    throw new Error('Insert returned no row');
+  try {
+    const row = await prisma.transaction.create({
+      data: {
+        transaction_id: data.transaction_id,
+        timestamp: data.timestamp,
+        date: parseDateOnly(data.date),
+        month: data.month,
+        account: data.account,
+        merchant: data.merchant ?? null,
+        counterparty: data.counterparty ?? null,
+        category: data.category ?? null,
+        subcategory: data.subcategory ?? null,
+        amount_rub: data.amount_rub,
+        currency: data.currency,
+        direction: data.direction,
+        channel: data.channel ?? null,
+        city: data.city ?? null,
+        is_recurring: data.is_recurring ?? null,
+        is_transfer: data.is_transfer ?? null,
+        notes: data.notes ?? null,
+        balance_after_rub: data.balance_after_rub ?? null,
+      },
+    });
+    return mapRecord(row);
+  } catch (err) {
+    logRepoError('create', err);
+    throw err;
   }
-  return mapRow(row);
 }
 
 const updatableKeys: readonly (keyof TransactionUpdateInput)[] = [
@@ -194,62 +168,118 @@ export async function update(
   transactionId: string,
   data: TransactionUpdateInput
 ): Promise<Transaction | null> {
-  const entries = Object.entries(data).filter(
-    ([k, v]) =>
-      updatableKeys.includes(k as keyof TransactionUpdateInput) && v !== undefined
-  );
+  try {
+    const entries = Object.entries(data).filter(
+      ([k, v]) =>
+        updatableKeys.includes(k as keyof TransactionUpdateInput) && v !== undefined
+    );
 
-  if (entries.length === 0) {
-    return findById(transactionId);
+    if (entries.length === 0) {
+      return findById(transactionId);
+    }
+
+    const prismaData: Prisma.TransactionUpdateInput = {};
+    for (const [key, value] of entries) {
+      if (key === 'date' && typeof value === 'string') {
+        prismaData.date = parseDateOnly(value);
+        continue;
+      }
+      switch (key) {
+        case 'timestamp':
+          prismaData.timestamp = value as Date;
+          break;
+        case 'month':
+          prismaData.month = value as string;
+          break;
+        case 'account':
+          prismaData.account = value as string;
+          break;
+        case 'merchant':
+          prismaData.merchant = value as string | null | undefined;
+          break;
+        case 'counterparty':
+          prismaData.counterparty = value as string | null | undefined;
+          break;
+        case 'category':
+          prismaData.category = value as string | null | undefined;
+          break;
+        case 'subcategory':
+          prismaData.subcategory = value as string | null | undefined;
+          break;
+        case 'amount_rub':
+          prismaData.amount_rub = value as number;
+          break;
+        case 'currency':
+          prismaData.currency = value as string;
+          break;
+        case 'direction':
+          prismaData.direction = value as string;
+          break;
+        case 'channel':
+          prismaData.channel = value as string | null | undefined;
+          break;
+        case 'city':
+          prismaData.city = value as string | null | undefined;
+          break;
+        case 'is_recurring':
+          prismaData.is_recurring = value as string | null | undefined;
+          break;
+        case 'is_transfer':
+          prismaData.is_transfer = value as string | null | undefined;
+          break;
+        case 'notes':
+          prismaData.notes = value as string | null | undefined;
+          break;
+        case 'balance_after_rub':
+          prismaData.balance_after_rub = value as number | null | undefined;
+          break;
+        default:
+          break;
+      }
+    }
+
+    const row = await prisma.transaction.update({
+      where: { transaction_id: transactionId },
+      data: prismaData,
+    });
+    return mapRecord(row);
+  } catch (err) {
+    if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2025') {
+      return null;
+    }
+    logRepoError('update', err);
+    throw err;
   }
-
-  const sets: string[] = [];
-  const values: unknown[] = [];
-  let i = 1;
-
-  for (const [key, value] of entries) {
-    sets.push(`${key} = $${i++}`);
-    values.push(value);
-  }
-
-  values.push(transactionId);
-
-  const sql = `
-    UPDATE transactions_local
-    SET ${sets.join(', ')}
-    WHERE transaction_id = $${i}
-    RETURNING *
-  `;
-
-  const result = await pool.query<QueryResultRow>(sql, values);
-  const row = result.rows[0];
-  return row ? mapRow(row) : null;
 }
 
 export async function remove(transactionId: string): Promise<boolean> {
-  const result = await pool.query(
-    `DELETE FROM transactions_local WHERE transaction_id = $1 RETURNING *`,
-    [transactionId]
-  );
-  return result.rowCount === 1;
+  try {
+    const result = await prisma.transaction.deleteMany({
+      where: { transaction_id: transactionId },
+    });
+    return result.count === 1;
+  } catch (err) {
+    logRepoError('remove', err);
+    throw err;
+  }
 }
 
 export async function findMonthlySummary(): Promise<MonthlySummaryRow[]> {
-  const result = await pool.query<QueryResultRow>(
-    `
-      SELECT
-        month::text AS month,
-        COALESCE(SUM(amount_rub), 0)::numeric AS total_amount_rub,
-        COUNT(*)::bigint AS transaction_count
-      FROM transactions_local
-      GROUP BY month
-      ORDER BY month ASC
-    `
-  );
+  try {
+    const rows = await prisma.transaction.groupBy({
+      by: ['month'],
+      _sum: { amount_rub: true },
+      _count: { _all: true },
+      orderBy: { month: 'asc' },
+    });
 
-  return result.rows.map((row: QueryResultRow) => ({
-    month: String(row['month']),
-    total_amount_rub: toNumber(row['total_amount_rub']),
-    transaction_count: Number(row['transaction_count']),
-  }));
+    return rows.map((r) => ({
+      month: r.month,
+      total_amount_rub: toNumber(r._sum.amount_rub),
+      transaction_count: r._count._all,
+    }));
+  } catch (err) {
+    logRepoError('findMonthlySummary', err);
+    throw err;
+  }
 }

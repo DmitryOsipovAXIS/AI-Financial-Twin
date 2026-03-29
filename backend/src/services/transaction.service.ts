@@ -1,3 +1,4 @@
+import { Prisma } from '@prisma/client';
 import { z } from 'zod';
 import { ApiError } from '../utils/ApiError';
 import type { TransactionCreateInput, TransactionUpdateInput } from '../models/transaction.model';
@@ -6,10 +7,7 @@ import type { TransactionFilters } from '../repositories/transaction.repository'
 
 function isUniqueViolation(err: unknown): boolean {
   return (
-    typeof err === 'object' &&
-    err !== null &&
-    'code' in err &&
-    (err as { code: string }).code === '23505'
+    err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2002'
   );
 }
 
