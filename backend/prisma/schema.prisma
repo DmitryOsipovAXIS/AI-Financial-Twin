@@ -5,6 +5,7 @@ generator client {
 datasource db {
   provider = "postgresql"
   url      = env("DATABASE_URL")
+  schemas  = ["bank"]
 }
 
 /// Maps to existing table `transactions_local` (see migrations).
@@ -29,4 +30,5 @@ model Transaction {
   balance_after_rub Decimal? @db.Decimal(12, 2)
 
   @@map("transactions_local")
+  @@schema("bank")
 }
