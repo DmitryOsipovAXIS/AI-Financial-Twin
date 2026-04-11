@@ -1,0 +1,16 @@
+[project]
+name = "ai-financial-twin-mcp"
+version = "0.1.0"
+description = "MCP server (stdio) bridging the AI Financial Twin REST API"
+requires-python = ">=3.12"
+dependencies = [
+    "httpx>=0.28.1",
+    "mcp[cli]>=1.27.0",
+]
+
+[project.scripts]
+ai-financial-twin-mcp = "ai_financial_twin_mcp.server:main"
+
+[build-system]
+requires = ["uv_build>=0.9.18,<0.10.0"]
+build-backend = "uv_build"
